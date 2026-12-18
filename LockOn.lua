@@ -8,6 +8,7 @@ local localPlayer = playersService.LocalPlayer
 local currentCamera = workspace.CurrentCamera
 local target = nil
 local locked = false
+local activeTouches = {}
 local touchCount = 0
 local dragInput = nil
 local dragStart = nil
@@ -110,8 +111,11 @@ local function enableLock()
 			return disableLock()
 		end
 
-		local camPos = currentCamera.CFrame.Position
-		currentCamera.CFrame = CFrame.lookAt(camPos, targetRoot.Position)
+		-- Orbit behind the character on the line to the target so the default camera can't drift us.
+		local focus = root.Position + Vector3.new(0, 2, 0)
+		local zoom = math.clamp((currentCamera.CFrame.Position - focus).Magnitude, 0.5, 40)
+		local direction = (targetRoot.Position - focus).Unit
+		currentCamera.CFrame = CFrame.lookAt(focus - direction * zoom, targetRoot.Position)
 
 		-- Turn the character toward the target on the horizontal plane only.
 		local flat = Vector3.new(targetRoot.Position.X, root.Position.Y, targetRoot.Position.Z)
@@ -128,20 +132,41 @@ local function toggleLock()
 	end
 end
 
--- Track how many fingers are on the screen.
+---Drop finger entries that already ended and recount.
+local function refreshTouches()
+	local count = 0
+	for touch in pairs(activeTouches) do
+		if touch.UserInputState == Enum.UserInputState.End or touch.UserInputState == Enum.UserInputState.Cancel then
+			activeTouches[touch] = nil
+		else
+			count += 1
+		end
+	end
+
+	touchCount = count
+end
+
+-- Track every finger on the screen, even ones the game already consumed.
 userInputService.InputBegan:Connect(function(input)
 	if input.UserInputType == Enum.UserInputType.Touch then
-		touchCount += 1
+		activeTouches[input] = true
+		refreshTouches()
 	end
 end)
 
 userInputService.InputEnded:Connect(function(input)
 	if input.UserInputType == Enum.UserInputType.Touch then
-		touchCount = math.max(touchCount - 1, 0)
+		activeTouches[input] = nil
+		refreshTouches()
 	end
 end)
 
--- Drag the button with one finger, freeze it when two are down.
+userInputService.TouchEnded:Connect(function(input)
+	activeTouches[input] = nil
+	refreshTouches()
+end)
+
+-- Taps always toggle the lock-on, two fingers only stop the button from moving.
 button.InputBegan:Connect(function(input)
 	if input.UserInputType ~= Enum.UserInputType.Touch and input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
 
@@ -152,7 +177,13 @@ button.InputBegan:Connect(function(input)
 end)
 
 userInputService.InputChanged:Connect(function(input)
-	if input ~= dragInput or not dragStart then return end
+	if not dragInput or not dragStart then return end
+
+	-- Mouse drags report through MouseMovement, touches report through the touch input itself.
+	local isMouseDrag = dragInput.UserInputType == Enum.UserInputType.MouseButton1 and input.UserInputType == Enum.UserInputType.MouseMovement
+	if input ~= dragInput and not isMouseDrag then return end
+
+	refreshTouches()
 	if touchCount >= 2 then return end
 
 	local delta = input.Position - dragStart
@@ -168,8 +199,7 @@ end)
 userInputService.InputEnded:Connect(function(input)
 	if input ~= dragInput then return end
 
-	-- A tap with no drag toggles the lock.
-	if not dragged and touchCount < 2 then
+	if not dragged then
 		toggleLock()
 	end
 
